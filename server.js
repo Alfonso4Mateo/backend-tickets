@@ -2,6 +2,7 @@ const express = require('express');
 const mongoose = require('mongoose');
 const cors = require('cors');
 const dotenv = require('dotenv');
+const bcrypt = require('bcryptjs');
 
 dotenv.config();
 
@@ -17,7 +18,10 @@ if (!MONGO_URI) {
 }
 
 mongoose.connect(MONGO_URI)
-    .then(() => console.log('✅ Conectado a MongoDB Atlas'))
+    .then(async () => {
+        console.log('✅ Conectado a MongoDB Atlas');
+        await asegurarUsuariosBase();
+    })
     .catch(err => console.error('❌ Error de conexión:', err));
 
 // --- MODELO (Mantenemos tu estructura) ---
@@ -39,6 +43,37 @@ const gastoSchema = new mongoose.Schema({
 gastoSchema.index({ userId: 1, id: 1 }, { unique: true });
 
 const Gasto = mongoose.model('Gasto', gastoSchema);
+
+const userSchema = new mongoose.Schema({
+    email: { type: String, required: true, unique: true, index: true },
+    passwordHash: { type: String, required: true },
+    nombre: { type: String, default: 'Usuario' },
+    esAdmin: { type: Boolean, default: false },
+}, { timestamps: true });
+
+const Usuario = mongoose.model('Usuario', userSchema);
+
+const normalizarEmail = (email) => String(email || '').trim().toLowerCase();
+
+const asegurarUsuariosBase = async () => {
+    await Usuario.deleteOne({ email: 'admin@gmail.com' });
+
+    const usuariosBase = [
+        { email: 'user@gmail.com', password: '12345678', nombre: 'Usuario', esAdmin: false },
+    ];
+
+    for (const user of usuariosBase) {
+        const existe = await Usuario.findOne({ email: user.email });
+        if (existe) continue;
+        const hash = await bcrypt.hash(user.password, 10);
+        await Usuario.create({
+            email: user.email,
+            passwordHash: hash,
+            nombre: user.nombre,
+            esAdmin: user.esAdmin,
+        });
+    }
+};
 
 const prepararPayload = (userId, ticket) => {
     const totalGasto = ticket.totalGasto ?? (Array.isArray(ticket.productos)
@@ -116,6 +151,78 @@ app.delete('/tickets/:id', async (req, res) => {
         return res.status(200).send({ eliminado: resultado.deletedCount || 0 });
     } catch (e) {
         console.error('Error al eliminar ticket:', e.message);
+        return res.status(400).send({ error: e.message });
+    }
+});
+
+// --- RUTAS DE AUTENTICACIÓN ---
+app.post('/auth/register', async (req, res) => {
+    try {
+        const email = normalizarEmail(req.body.email);
+        const password = String(req.body.password || '');
+        const nombre = String(req.body.nombre || 'Usuario').trim();
+
+        if (!email || !password) {
+            return res.status(400).send({ error: 'email y password son obligatorios' });
+        }
+        if (password.length < 8) {
+            return res.status(400).send({ error: 'password minimo 8 caracteres' });
+        }
+
+        const existente = await Usuario.findOne({ email });
+        if (existente) {
+            return res.status(409).send({ error: 'El usuario ya existe' });
+        }
+
+        const passwordHash = await bcrypt.hash(password, 10);
+        const nuevo = await Usuario.create({
+            email,
+            passwordHash,
+            nombre,
+            esAdmin: false,
+        });
+
+        return res.status(201).send({
+            user: {
+                email: nuevo.email,
+                nombre: nuevo.nombre,
+                esAdmin: nuevo.esAdmin,
+            },
+        });
+    } catch (e) {
+        console.error('Error al registrar:', e.message);
+        return res.status(400).send({ error: e.message });
+    }
+});
+
+app.post('/auth/login', async (req, res) => {
+    try {
+        const email = normalizarEmail(req.body.email);
+        const password = String(req.body.password || '');
+
+        if (!email || !password) {
+            return res.status(400).send({ error: 'email y password son obligatorios' });
+        }
+
+        const usuario = await Usuario.findOne({ email });
+        if (!usuario) {
+            return res.status(401).send({ error: 'Credenciales incorrectas' });
+        }
+
+        const valido = await bcrypt.compare(password, usuario.passwordHash);
+        if (!valido) {
+            return res.status(401).send({ error: 'Credenciales incorrectas' });
+        }
+
+        return res.status(200).send({
+            user: {
+                email: usuario.email,
+                nombre: usuario.nombre,
+                esAdmin: usuario.esAdmin,
+            },
+        });
+    } catch (e) {
+        console.error('Error al iniciar sesion:', e.message);
         return res.status(400).send({ error: e.message });
     }
 });
